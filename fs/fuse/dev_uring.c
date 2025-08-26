@@ -238,11 +238,17 @@ static struct fuse_ring *fuse_uring_create(struct fuse_conn *fc)
 	if (!ring->queues)
 		goto out_err;
 
-	max_payload_size = max(FUSE_MIN_READ_BUFFER, fc->max_write);
-	max_payload_size = max(max_payload_size, fc->max_pages * PAGE_SIZE);
+	printk(KERN_WARNING "fc->max_write=%u, fc->max_pages=%u\n",
+	       fc->max_write, fc->max_pages);
+
+	max_payload_size = max(FUSE_MIN_READ_BUFFER, fc->max_write);	// in the qemu case, fc->max_write is set to FUSE_MAX_WRITE_BYTES (64 * 1024, 64k, 65536)
+	max_payload_size = max(max_payload_size, fc->max_pages * PAGE_SIZE);  // in the qemu case, fc->max_pages is FUSE_DEFAULT_MAX_PAGES_PER_REQ (32); 32*4=131072
+
+	printk(KERN_WARNING "PAGE_SIZE: %zu, max_payload_size=%zu\n", PAGE_SIZE, max_payload_size);  // in the qemu case, max_payload_size is 131072
 
 	spin_lock(&fc->lock);
 	if (fc->ring) {
+		printk(KERN_WARNING "RACE during fuse registeration\n");
 		/* race, another thread created the ring in the meantime */
 		spin_unlock(&fc->lock);
 		res = fc->ring;
@@ -373,6 +379,8 @@ static void fuse_uring_stop_list_entries(struct list_head *head,
 				queue->qid, ent->state, exp_state);
 			continue;
 		}
+
+		printk(KERN_WARNING "================ fuse ring entry teradown ==================\n");
 
 		ent->state = FRRS_TEARDOWN;
 		list_move(&ent->list, &to_teardown);
@@ -988,6 +996,7 @@ static void fuse_uring_do_register(struct fuse_ring_ent *ent,
 	ent->cmd = cmd;
 	fuse_uring_ent_avail(ent, queue);
 	spin_unlock(&queue->lock);
+	printk(KERN_WARNING " ======== ent added to queue [[%u]] ==========\n", queue->qid);
 
 	if (!ring->ready) {
 		bool ready = is_ring_ready(ring, queue->qid);
@@ -1085,6 +1094,8 @@ static int fuse_uring_register(struct io_uring_cmd *cmd,
 	int err;
 	unsigned int qid = READ_ONCE(cmd_req->qid);
 
+	printk(KERN_WARNING ">>>>> STRAT fuse_uring_register qid=%u <<<<<<<<<\n", qid);
+
 	err = -ENOMEM;
 	if (!ring) {
 		ring = fuse_uring_create(fc);
@@ -1093,6 +1104,7 @@ static int fuse_uring_register(struct io_uring_cmd *cmd,
 	}
 
 	if (qid >= ring->nr_queues) {
+		printk(KERN_WARNING "############ fuse: Invalid ring qid %u ############\n", qid);
 		pr_info_ratelimited("fuse: Invalid ring qid %u\n", qid);
 		return -EINVAL;
 	}
@@ -1100,8 +1112,10 @@ static int fuse_uring_register(struct io_uring_cmd *cmd,
 	queue = ring->queues[qid];
 	if (!queue) {
 		queue = fuse_uring_create_queue(ring, qid);
-		if (!queue)
+		if (!queue) {
+			printk(KERN_WARNING " ======== fuse_uring_create_queue failed ==========\n");
 			return err;
+		}
 	}
 
 	/*
@@ -1110,8 +1124,10 @@ static int fuse_uring_register(struct io_uring_cmd *cmd,
 	 */
 
 	ent = fuse_uring_create_ring_ent(cmd, queue);
-	if (IS_ERR(ent))
+	if (IS_ERR(ent)) {
+		printk(KERN_WARNING " ======== fuse_uring_create_ring_ent failed ==========\n");
 		return PTR_ERR(ent);
+	}
 
 	fuse_uring_do_register(ent, cmd, issue_flags);
 
@@ -1129,17 +1145,23 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	u32 cmd_op = cmd->cmd_op;
 	int err;
 
+	printk(KERN_WARNING " =====>>>> FUSE_URING_CMD: opcode %u <<<<======\n", cmd_op);
+
 	if ((unlikely(issue_flags & IO_URING_F_CANCEL))) {
+		printk("1\n");
 		fuse_uring_cancel(cmd, issue_flags);
 		return 0;
 	}
 
 	/* This extra SQE size holds struct fuse_uring_cmd_req */
-	if (!(issue_flags & IO_URING_F_SQE128))
+	if (!(issue_flags & IO_URING_F_SQE128)) {
+		printk("2\n");
 		return -EINVAL;
+	}
 
 	fud = fuse_get_dev(cmd->file);
 	if (!fud) {
+		printk("3\n");
 		pr_info_ratelimited("No fuse device found\n");
 		return -ENOTCONN;
 	}
@@ -1147,6 +1169,7 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 
 	/* Once a connection has io-uring enabled on it, it can't be disabled */
 	if (!enable_uring && !fc->io_uring) {
+		printk("4\n");
 		pr_info_ratelimited("fuse-io-uring is disabled\n");
 		return -EOPNOTSUPP;
 	}
@@ -1156,12 +1179,17 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	if (!fc->connected)
 		return -ENOTCONN;
 
+        /* Matches smp_wmb() in fuse_set_initialized() */
+        smp_rmb();
+
 	/*
 	 * fuse_uring_register() needs the ring to be initialized,
 	 * we need to know the max payload size
 	 */
-	if (!fc->initialized)
+	if (!fc->initialized) {
+		printk("5\n");
 		return -EAGAIN;
+	}
 
 	switch (cmd_op) {
 	case FUSE_IO_URING_CMD_REGISTER:

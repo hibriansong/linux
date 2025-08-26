@@ -2490,6 +2490,8 @@ int fuse_dev_release(struct inode *inode, struct file *file)
 {
 	struct fuse_dev *fud = fuse_get_dev(file);
 
+	printk(KERN_WARNING "================ fuse_dev_release() ==================\n");
+
 	if (fud) {
 		struct fuse_conn *fc = fud->fc;
 		struct fuse_pqueue *fpq = &fud->pq;
@@ -2506,6 +2508,7 @@ int fuse_dev_release(struct inode *inode, struct file *file)
 
 		/* Are we the last open device? */
 		if (atomic_dec_and_test(&fc->dev_count)) {
+			printk(KERN_WARNING "================ last open device: fuse_abort_conn() call in fuse_dev_release() ==================\n");
 			WARN_ON(fc->iq.fasync != NULL);
 			fuse_abort_conn(fc);
 		}
